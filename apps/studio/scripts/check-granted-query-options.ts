@@ -1,27 +1,16 @@
-/**
- * Type-aware check forbidding spreading or `Object.assign`-ing the result of `grantedQueryOptions`
- * (which would let callers override the FGA grant gate).
- *
- * Runs directly on the TypeScript compiler API instead of bridging through Oxlint so it reads real
- * `ts.Node`s without ESTree offset mapping, avoids duplicate parsing/FFI overhead, and cannot be
- * bypassed with inline `oxlint-disable` comments.
- */
-
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
-/**
- * Name of the type-only optional property `grantedQueryOptions` adds to its return type
- * (`GrantedQueryOptionsBrand` in data/granted-query-options.ts). Keep the two in sync.
- */
-export const GRANTED_QUERY_OPTIONS_BRAND = '__grantedQueryOptions'
+import type { GrantedQueryOptionsBrand } from '../data/granted-query-options'
 
-export const SPREAD_VIOLATION_MESSAGE =
+const GRANTED_QUERY_OPTIONS_BRAND = '__grantedQueryOptions' satisfies keyof GrantedQueryOptionsBrand
+
+const SPREAD_VIOLATION_MESSAGE =
   'Pass query options as the second argument. Spreading lets callers override the grant gate.'
 
-export interface GrantedQueryOptionsViolation {
+interface GrantedQueryOptionsViolation {
   filePath: string
   line: number
   column: number
@@ -120,95 +109,21 @@ export function checkSourceFileForGrantedQueryOptions(
   return violations
 }
 
-export interface CheckGrantedQueryOptionsInput {
-  tsconfigPath: string
-  /** Optional in-memory file overrides (used by unit tests). */
-  virtualFiles?: Record<string, string>
-  /** When provided, inspect only these resolved file paths (skipping directory ignores). */
-  targetFiles?: string[]
-  /** Optional prior Program to reuse unchanged ASTs across test cases. */
-  oldProgram?: ts.Program
-}
-
-export function checkGrantedQueryOptions({
-  tsconfigPath,
-  virtualFiles,
-  targetFiles,
-  oldProgram,
-}: CheckGrantedQueryOptionsInput): {
-  violations: GrantedQueryOptionsViolation[]
-  checkedFileCount: number
-  program: ts.Program
-} {
-  const resolvedConfigPath = path.resolve(tsconfigPath)
-  const rootDir = path.dirname(resolvedConfigPath)
-  const parsed = parseTsconfig(resolvedConfigPath)
-
-  const resolvedVirtuals = new Map<string, string>()
-  if (virtualFiles) {
-    for (const [filePath, content] of Object.entries(virtualFiles)) {
-      resolvedVirtuals.set(path.resolve(filePath), content)
-    }
-  }
-
-  const rootNames = Array.from(
-    new Set([
-      ...parsed.fileNames.map((filePath) => path.resolve(filePath)),
-      ...resolvedVirtuals.keys(),
-    ])
-  )
-
-  let host: ts.CompilerHost | undefined
-  if (resolvedVirtuals.size > 0) {
-    const baseHost = ts.createCompilerHost(parsed.options)
-    const baseGetSourceFile = baseHost.getSourceFile.bind(baseHost)
-    baseHost.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
-      const virtual = resolvedVirtuals.get(path.resolve(fileName))
-      if (virtual !== undefined) {
-        return ts.createSourceFile(fileName, virtual, languageVersion, true)
-      }
-      return baseGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile)
-    }
-    baseHost.readFile = (fileName) => {
-      const virtual = resolvedVirtuals.get(path.resolve(fileName))
-      return virtual !== undefined ? virtual : ts.sys.readFile(fileName)
-    }
-    baseHost.fileExists = (fileName) =>
-      resolvedVirtuals.has(path.resolve(fileName)) || ts.sys.fileExists(fileName)
-    host = baseHost
-  }
-
-  const program = ts.createProgram({
-    rootNames,
-    options: parsed.options,
-    host,
-    oldProgram,
-  })
+function main(): void {
+  const studioDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const startMs = performance.now()
+  const { fileNames, options } = parseTsconfig(path.join(studioDir, 'tsconfig.json'))
+  const program = ts.createProgram(fileNames, options)
   const checker = program.getTypeChecker()
-
-  const targetSet = targetFiles ? new Set(targetFiles.map((f) => path.resolve(f))) : null
   const violations: GrantedQueryOptionsViolation[] = []
   let checkedFileCount = 0
 
   for (const sourceFile of program.getSourceFiles()) {
-    const resolvedFile = path.resolve(sourceFile.fileName)
-    const shouldCheck = targetSet
-      ? targetSet.has(resolvedFile)
-      : shouldCheckSourceFile(sourceFile, rootDir)
-    if (!shouldCheck) continue
-
+    if (!shouldCheckSourceFile(sourceFile, studioDir)) continue
     checkedFileCount += 1
     violations.push(...checkSourceFileForGrantedQueryOptions(sourceFile, checker))
   }
 
-  return { violations, checkedFileCount, program }
-}
-
-function main(): void {
-  const studioDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-  const tsconfigPath = path.join(studioDir, 'tsconfig.json')
-  const startMs = performance.now()
-  const { violations, checkedFileCount } = checkGrantedQueryOptions({ tsconfigPath })
   const elapsedSeconds = ((performance.now() - startMs) / 1000).toFixed(1)
 
   if (violations.length > 0) {

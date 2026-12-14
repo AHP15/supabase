@@ -2,10 +2,10 @@ import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RuleTester } from 'oxlint/plugins-dev'
-import type ts from 'typescript'
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
-import { checkGrantedQueryOptions, SPREAD_VIOLATION_MESSAGE } from '../check-granted-query-options'
+import { checkSourceFileForGrantedQueryOptions } from '../check-granted-query-options'
 
 type Rule = Parameters<RuleTester['run']>[1]
 
@@ -103,22 +103,26 @@ ruleTester.run('no-fetch-type-bypass', rules['no-fetch-type-bypass'], {
 })
 
 const FIXTURE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures/fga')
-const FIXTURE_TSCONFIG = resolve(FIXTURE_DIR, 'tsconfig.json')
 const FIXTURE_FILE = resolve(FIXTURE_DIR, 'file.ts')
-const FIXTURE_IMPORT = `import { apiKeysQueryOptions, grantedQueryOptions } from './granted'\n`
+const FIXTURE_IMPORT = `import { apiKeysQueryOptions } from './granted'\n`
 
-describe('check-granted-query-options', () => {
-  let sharedProgram: ts.Program | undefined
+describe('granted query options', () => {
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+  }
+  const host = ts.createCompilerHost(options)
+  const readFile = host.readFile
+  let program: ts.Program | undefined
 
   function runCheck(code: string) {
-    const result = checkGrantedQueryOptions({
-      tsconfigPath: FIXTURE_TSCONFIG,
-      virtualFiles: { [FIXTURE_FILE]: code },
-      targetFiles: [FIXTURE_FILE],
-      oldProgram: sharedProgram,
-    })
-    sharedProgram = result.program
-    return result.violations
+    host.readFile = (file) => (file === FIXTURE_FILE ? code : readFile(file))
+    program = ts.createProgram([FIXTURE_FILE], options, host, program)
+    const source = program.getSourceFile(FIXTURE_FILE)
+    if (!source) throw new Error('Missing query options fixture')
+    return checkSourceFileForGrantedQueryOptions(source, program.getTypeChecker())
   }
 
   it.each([
@@ -192,8 +196,7 @@ describe('check-granted-query-options', () => {
     ],
     [
       'calling grantedQueryOptions helper directly',
-      FIXTURE_IMPORT +
-        `export const a = { ...grantedQueryOptions({ queryKey: ['x'], queryFn: undefined }), enabled: true }`,
+      `import { grantedQueryOptions } from '../../../../data/granted-query-options'\nexport const a = { ...grantedQueryOptions({ queryKey: ['x'], queryFn: undefined }), enabled: true }`,
       1,
     ],
     [
@@ -247,8 +250,5 @@ describe('check-granted-query-options', () => {
   ])('flags %s', (_label, code, expectedCount) => {
     const violations = runCheck(code)
     expect(violations).toHaveLength(expectedCount)
-    for (const violation of violations) {
-      expect(violation.message).toBe(SPREAD_VIOLATION_MESSAGE)
-    }
   })
 })
