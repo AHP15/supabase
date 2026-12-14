@@ -118,7 +118,10 @@ case "$file_path" in
     rel_path="${file_path#"$project_dir/"}"
     for dir in "${OXLINT_PACKAGES[@]}"; do
       if [[ "$rel_path" == "$dir/"* ]]; then
-        if [[ -x "$project_dir/node_modules/.bin/oxlint" ]]; then
+        if [[ "$dir" == "apps/kb" && "$file_path" == *.astro ]]; then
+          # Template diagnostics need the KB compiler pass. Fixes to generated TSX would be lost.
+          run_cmd pnpm --filter="./$dir" run lint "$file_path" || true
+        elif [[ -x "$project_dir/node_modules/.bin/oxlint" ]]; then
           (cd "$project_dir/$dir" && run_cmd "$project_dir/node_modules/.bin/oxlint" --fix "$file_path") || true
         else
           run_cmd pnpm --filter="./$dir" exec oxlint --fix "$file_path" || true

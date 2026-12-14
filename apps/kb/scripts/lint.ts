@@ -1,7 +1,31 @@
 import { convertToTSX } from '@astrojs/compiler'
 import { spawnSync } from 'node:child_process'
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { SourceMap } from 'node:module'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
+
+const { values, positionals } = parseArgs({
+  options: { format: { type: 'string', default: 'unix' } },
+  allowPositionals: true,
+})
+const paths = positionals.length ? positionals : ['.']
+const astroFiles = new Set(
+  paths.flatMap((path) => {
+    if (!statSync(path).isDirectory()) return path.endsWith('.astro') ? [path] : []
+    return globSync('**/*.astro', { cwd: path, exclude: ['node_modules', 'dist', '.astro'] }).map(
+      (file) => join(path, file)
+    )
+  })
+)
 
 // Oxlint only sees Astro scripts. Pass the templates through the same shadcn rules as JSX.
 // Explicit paths let concurrent lint and ratchet runs ignore each other's generated files.
@@ -9,7 +33,7 @@ mkdirSync('.cache', { recursive: true })
 const dir = mkdtempSync('.cache/oxlint-')
 const templates = new Map<string, { filename: string; sourceMap: SourceMap }>()
 try {
-  for (const filename of globSync('**/*.astro', { exclude: ['node_modules', 'dist', '.astro'] })) {
+  for (const filename of astroFiles) {
     const { code, map, diagnostics } = await convertToTSX(readFileSync(filename, 'utf8'), {
       filename,
       sourcemap: 'external',
@@ -22,18 +46,13 @@ try {
     templates.set(target, { filename, sourceMap: new SourceMap({ sourceRoot: '', ...map }) })
   }
 
-  const json = process.argv.includes('json')
-  const result = spawnSync(
-    'oxlint',
-    ['.', ...templates.keys(), '--format', json ? 'json' : 'unix'],
-    {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'inherit'],
-    }
-  )
+  const result = spawnSync('oxlint', [...paths, ...templates.keys(), '--format', values.format], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
   if (result.error) throw result.error
   let output = result.stdout
-  if (json) {
+  if (values.format === 'json') {
     // The ratchet only reads rule IDs and filenames.
     for (const [target, { filename }] of templates) {
       output = output.replaceAll(JSON.stringify(target), JSON.stringify(filename))
