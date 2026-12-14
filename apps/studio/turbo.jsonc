@@ -2,12 +2,9 @@
   "$schema": "./../../node_modules/turbo/schema.json",
   "extends": ["//"],
   "tasks": {
-    // `oxlint .` also runs the standalone type-aware check in `scripts/check-granted-query-options.ts`,
-    // which is its own task so turbo can cache and parallelize it. `lint` reads the shared Oxlint
-    // config, which lives in a workspace package that turbo doesn't hash for this task by default.
+    // The grant check requires TypeScript's type checker and must ignore inline lint directives.
     "lint": {
       "dependsOn": ["lint:type-checks"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/oxlint-config-supabase/**"],
     },
     "lint:type-checks": {
       "outputs": [],
